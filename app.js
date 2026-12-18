@@ -35,7 +35,13 @@ function log(msg, lvl) {
   const el = $('log'); if (el) { el.textContent = logLines.join('\n'); el.scrollTop = el.scrollHeight; }
   (lvl === 'err' ? console.error : console.log)('[S3]', msg);
 }
-function say(msg) { $('answer').textContent = msg; log('» ' + msg.replace(/\n/g, ' | ')); }
+let toastT;
+function say(msg) {
+  if (!msg) return;
+  $('answer').textContent = msg; log('» ' + msg.replace(/\n/g, ' | '));
+  const t = $('toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, 9000);
+  t.onclick = () => t.hidden = true;
+}
 
 // ---------------------------------------------------------------- Datenbank (IndexedDB)
 let dbP;
@@ -655,11 +661,11 @@ async function init() {
   $('queueList').onclick = onListClick; $('histList').onclick = onListClick;
   $('histSearch').oninput = render;
   $('btnQuickConnect').onclick = () => guard(async () => { if (!(await autoReconnect())) await connectBle(); return printer.connected ? 'Drucker verbunden.' : ''; });
-  $('btnBle').onclick = () => guard(async () => { await connectBle(); return 'Drucker verbunden. Jetzt „Kleiner Test“ tippen.'; });
+  $('btnBle').onclick = () => guard(async () => { say('Suche Drucker …'); await connectBle(); return 'Drucker verbunden. Jetzt „Kleiner Test“ tippen.'; });
   $('btnSpp').onclick = () => guard(async () => { await connectSpp(); return 'Drucker verbunden. Jetzt „Kleiner Test“ tippen.'; });
   $('btnDisconnect').onclick = () => guard(disconnect);
-  $('btnTestSmall').onclick = () => guard(testSmall);
-  $('btnTestFull').onclick = () => guard(testFull);
+  $('btnTestSmall').onclick = () => guard(async () => { say('Sende kleinen Test …'); await testSmall(); return 'Kleiner Test gesendet. Kam ein Etikett mit Rahmen, Text und Barcode?'; });
+  $('btnTestFull').onclick = () => guard(async () => { say('Sende Vollformat-Test …'); await testFull(); return 'Vollformat-Test gesendet.'; });
   $('btnPick').onclick = () => $('filePick').click();
   $('filePick').onchange = () => guard(async () => {
     let n = 0; for (const f of $('filePick').files) { const a = await importPdf(await f.arrayBuffer(), { source: 'datei', name: f.name }); n += a.length; }
@@ -692,6 +698,7 @@ async function init() {
   const befehl = p.get('befehl') || ({ gls: 'Drucke alle neuen GLS-Etiketten', nochmal: 'Drucke das letzte Versandetikett erneut', offen: 'Zeige mir alle noch nicht gedruckten Etiketten', status: 'Wie viele Pakete sind versandfertig?' })[p.get('aktion')];
   if (p.toString()) history.replaceState(null, '', location.pathname);
   if (befehl) { $('cmdInput').value = befehl; guard(() => runCommand(befehl, { origin: 'link' })); }
+  if (!navigator.bluetooth && !navigator.serial) say('Bluetooth ist in diesem Fenster nicht verfügbar. Bitte oben rechts ⋮ → „In Chrome öffnen“ tippen.');
   log('Bereit. Bluetooth LE: ' + (navigator.bluetooth ? 'ja' : 'nein') + ', Bluetooth Classic: ' + (navigator.serial ? 'ja' : 'nein'));
 }
 // Für automatisierte Tests
