@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Schmi3de Print</title>
+<meta name="theme-color" content="#16130f">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f6f3ec,#14120f);--card:light-dark(#fff,#1f1c18);--ink:light-dark(#16130f,#f1ece2);--mute:light-dark(#6d665b,#a39b8e);--line:light-dark(#e3ddd0,#36312a);--acc:#ff5a1f;--ok:light-dark(#18794e,#4cc38a);--bad:light-dark(#c4320a,#ff8a65);--warn:light-dark(#9a6700,#e3b341)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:clip}
+button,select,input{font:inherit;color:inherit}
+button{min-height:44px;padding:0 16px;border-radius:10px;border:1px solid var(--line);background:var(--card);cursor:pointer}
+button.pri{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}
+button:disabled{opacity:.45;cursor:default}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+input,select{min-height:44px;padding:0 12px;border-radius:10px;border:1px solid var(--line);background:var(--card);width:100%;font-size:16px}
+input[type=checkbox]{width:22px;min-height:22px;accent-color:var(--acc)}
+h1,h2,h3{line-height:1.1;margin:0}
+.wrap{max-width:1100px;margin:0 auto;padding:0 16px}
+.mute{color:var(--mute);font-size:14px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+header{background:#16130f;color:#f6f3ec;padding:18px 0 22px}
+header .wrap{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
+header h1{font-size:30px;letter-spacing:-.02em}
+header h1 span{color:var(--acc)}
+.chip{display:inline-flex;align-items:center;gap:8px;padding:6px 12px;border-radius:99px;background:#2a2620;font-size:14px}
+.dot{width:10px;height:10px;border-radius:50%;background:#8a8172}
+.chip.on .dot{background:#4cc38a}.chip.busy .dot{background:var(--acc)}
+header button{background:#2a2620;border-color:#3d372e;color:#f6f3ec}
+</style>
+<header>
+  <div class="wrap">
+    <h1>Schmi3de <span>Print</span></h1>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <span class="chip" id="pchip"><span class="dot"></span><span id="pstate">Drucker getrennt</span></span>
+      <button id="btnQuickConnect">Drucker verbinden</button>
+    </div>
+  </div>
+</header>
+
+<style>
+.cmd{background:#16130f;padding:0 0 22px}
+.cmd form{display:flex;gap:8px}
+.cmd input{background:#2a2620;border-color:#3d372e;color:#f6f3ec}
+.cmd button{background:#2a2620;border-color:#3d372e;color:#f6f3ec}
+.answer{margin-top:10px;color:#f6f3ec;font-size:15px;min-height:1.5em;white-space:pre-line}
+.actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:10px;margin:18px auto 6px}
+.actions button{min-height:64px;font-size:17px;text-align:left;display:flex;flex-direction:column;justify-content:center;align-items:flex-start;gap:2px}
+.actions small{font-size:13px;font-weight:400;opacity:.85}
+</style>
+<section class="cmd">
+  <div class="wrap">
+    <form id="cmdForm" autocomplete="off">
+      <input id="cmdInput" placeholder="z. B. Drucke alle neuen GLS-Etiketten" aria-label="Befehl">
+      <button type="button" id="btnMic" title="Sprachbefehl" aria-label="Sprachbefehl">🎤</button>
+      <button class="pri" type="submit">Los</button>
+    </form>
+    <div class="answer" id="answer" aria-live="polite"></div>
+  </div>
+</section>
+
+<div class="wrap">
+  <div class="actions">
+    <button class="pri" id="btnGmail">Neue GLS-Etiketten holen<small>Gmail durchsuchen und einreihen</small></button>
+    <button id="btnPrintAll">Alle offenen drucken<small id="openCount">0 offen</small></button>
+    <button id="btnPick">PDF öffnen<small>oder in Gmail „Teilen“ → Schmi3de Print</small></button>
+  </div>
+  <input type="file" id="filePick" accept="application/pdf,.pdf" multiple hidden>
+</div>
+
+<style>
+nav.tabs{display:flex;gap:4px;overflow-x:auto;border-bottom:1px solid var(--line);margin:18px 0 16px}
+nav.tabs button{border:0;border-bottom:3px solid transparent;border-radius:0;background:none;flex:none;color:var(--mute)}
+nav.tabs button[aria-selected=true]{border-color:var(--acc);color:var(--ink);font-weight:600}
+.panel[hidden]{display:none}
+.list{display:grid;gap:10px}
+.job{display:grid;grid-template-columns:72px minmax(0,1fr);gap:12px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px}
+.job canvas{width:72px;height:108px;border:1px solid var(--line);border-radius:4px;background:#fff}
+.job h3{font-size:16px;margin-bottom:2px;overflow-wrap:anywhere}
+.job .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.job .row button{min-height:40px;padding:0 12px;font-size:15px}
+.badge{display:inline-block;font-size:13px;padding:1px 8px;border-radius:99px;border:1px solid currentColor;margin-right:6px}
+.st-gedruckt{color:var(--ok)}.st-fehler,.st-doppelt{color:var(--bad)}.st-wartet{color:var(--acc)}.st-leer{color:var(--mute)}
+.empty{padding:28px;text-align:center;color:var(--mute);border:1px dashed var(--line);border-radius:14px}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:14px}
+.box{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;display:grid;gap:12px;align-content:start}
+.box h2{font-size:19px}
+label.f{display:grid;gap:4px;font-size:14px;color:var(--mute)}
+label.c{display:flex;gap:10px;align-items:center}
+.btns{display:flex;gap:8px;flex-wrap:wrap}
+#log{font:13px/1.45 ui-monospace,Menlo,monospace;white-space:pre-wrap;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;max-height:60vh;overflow:auto}
+.prog{height:6px;background:var(--line);border-radius:3px;overflow:hidden;margin-top:6px}
+.prog i{display:block;height:100%;width:0;background:var(--acc)}
+footer{padding:30px 0 40px;color:var(--mute);font-size:13px}
+</style>
+<main class="wrap">
+  <nav class="tabs" role="tablist">
+    <button role="tab" data-tab="queue" aria-selected="true">Warteschlange</button>
+    <button role="tab" data-tab="history">Historie</button>
+    <button role="tab" data-tab="printer">Drucker</button>
+    <button role="tab" data-tab="settings">Einstellungen</button>
+    <button role="tab" data-tab="log">Protokoll</button>
+  </nav>
+
+  <section class="panel" id="tab-queue"><div class="list" id="queueList"></div></section>
+  <section class="panel" id="tab-history" hidden>
+    <input id="histSearch" placeholder="Suchen: Name, Ort, Sendungsnummer …" style="margin-bottom:12px">
+    <div class="list" id="histList"></div>
+  </section>
+
+  <section class="panel" id="tab-printer" hidden>
+    <div class="grid2">
+      <div class="box">
+        <h2>Verbindung</h2>
+        <p class="mute" style="margin:0">Der RW403B nutzt sehr wahrscheinlich Bluetooth LE (die MAC-Adresse CF:4E:… ist eine BLE-Adresse). Falls er in der Liste nicht erscheint: Bluetooth Classic versuchen.</p>
+        <div class="btns">
+          <button class="pri" id="btnBle">Suchen (Bluetooth LE)</button>
+          <button id="btnSpp">Suchen (Bluetooth Classic)</button>
+          <button id="btnDisconnect">Trennen</button>
+        </div>
+        <label class="c"><input type="checkbox" id="s_allDevices"> Alle Geräte in der Suche zeigen</label>
+        <div id="devInfo" class="mute"></div>
+      </div>
+      <div class="box">
+        <h2>Testdruck</h2>
+        <p class="mute" style="margin:0">Zuerst den kleinen Test: er prüft Verbindung und Druckersprache. Dann den Vollformat-Test für Ausrichtung und Rand.</p>
+        <div class="btns">
+          <button class="pri" id="btnTestSmall">Kleiner Test</button>
+          <button id="btnTestFull">Vollformat-Test 4×6</button>
+        </div>
+        <div class="prog"><i id="prog"></i></div>
+        <div id="progText" class="mute"></div>
+      </div>
+      <div class="box">
+        <h2>Druckersprache &amp; Qualität</h2>
+        <label class="f">Sprache<select id="s_lang"><option value="tspl">TSPL (empfohlen)</option><option value="zpl">ZPL</option></select></label>
+        <label class="f">Druckdichte (TSPL 0–15) <input type="number" id="s_density" min="0" max="15"></label>
+        <label class="f">Geschwindigkeit (Zoll/s) <input type="number" id="s_speed" min="1" max="6"></label>
+        <label class="f">Schwarz-Schwelle (100–220) <input type="number" id="s_threshold" min="100" max="220"></label>
+      </div>
+      <div class="box">
+        <h2>Übertragung</h2>
+        <label class="f">Paketgröße BLE (Bytes)<input type="number" id="s_chunk" min="20" max="512"></label>
+        <label class="f">Schreibmodus<select id="s_writeMode"><option value="auto">Automatisch (schnell)</option><option value="response">Sicher (mit Bestätigung, langsamer)</option></select></label>
+        <label class="f">Pause zwischen Etiketten (Sek.)<input type="number" id="s_pause" min="0" max="20" step="0.5"></label>
+        <p class="mute" style="margin:0">Wenn Etiketten abbrechen oder Streifen haben: Schreibmodus „Sicher“ oder Paketgröße 100.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel" id="tab-settings" hidden>
+    <div class="grid2">
+      <div class="box">
+        <h2>Ablauf</h2>
+        <label class="c"><input type="checkbox" id="s_approval"> Druckfreigabe: neue Etiketten erst nach Tippen drucken</label>
+        <label class="c"><input type="checkbox" id="s_autoPrint"> Vollautomatisch: Gmail alle <input type="number" id="s_pollMin" min="2" max="120" style="width:80px"> Min. prüfen, solange die App offen ist</label>
+        <label class="c"><input type="checkbox" id="s_keepAwake"> Bildschirm wach halten (für Dauerbetrieb)</label>
+      </div>
+      <div class="box">
+        <h2>Etikett</h2>
+        <div class="grid2" style="gap:8px">
+          <label class="f">Breite mm<input type="number" id="s_widthMm" step="0.1"></label>
+          <label class="f">Höhe mm<input type="number" id="s_heightMm" step="0.1"></label>
+          <label class="f">Abstand mm<input type="number" id="s_gapMm" step="0.5"></label>
+          <label class="f">DPI<input type="number" id="s_dpi"></label>
+        </div>
+        <label class="f">Zuschnitt<select id="s_crop"><option value="auto">Automatisch (Etikett erkennen)</option><option value="page">Ganze Seite</option></select></label>
+        <label class="f">Drehung<select id="s_rotate"><option value="auto">Automatisch</option><option value="0">0°</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option></select></label>
+        <label class="f">Rand mm<input type="number" id="s_marginMm" step="0.5" min="0"></label>
+      </div>
+      <div class="box">
+        <h2>Gmail</h2>
+        <label class="f">Google OAuth Client-ID<input id="s_gmailClientId" placeholder="….apps.googleusercontent.com"></label>
+        <label class="f">Suchfilter<input id="s_gmailQuery"></label>
+        <div class="btns"><button id="btnGLogin">Mit Google anmelden</button><button id="btnGLogout">Abmelden</button></div>
+        <div id="gState" class="mute">Nicht angemeldet. Zugriff nur lesend (gmail.readonly), das Zugriffstoken bleibt nur im Arbeitsspeicher.</div>
+      </div>
+      <div class="box">
+        <h2>Fernbefehle (experimentell)</h2>
+        <p class="mute" style="margin:0">Über einen geheimen ntfy-Kanal kann eine KI oder ein anderes Gerät Befehle schicken, solange die App offen ist. Es werden nur Zahlen zurückgemeldet, keine Adressen.</p>
+        <label class="f">Kanalname (lang &amp; zufällig)<input id="s_ntfyTopic"></label>
+        <label class="f">Geheimwort<input id="s_ntfySecret"></label>
+        <label class="c"><input type="checkbox" id="s_ntfyOn"> Fernbefehle empfangen</label>
+        <div id="ntfyState" class="mute"></div>
+      </div>
+      <div class="box">
+        <h2>Darstellung &amp; Daten</h2>
+        <label class="f">Design<select id="s_theme"><option value="auto">Wie System</option><option value="light">Hell</option><option value="dark">Dunkel</option></select></label>
+        <div class="btns"><button id="btnClearPrinted">Gedruckte älter als 30 Tage löschen</button><button id="btnClearAll">Alles löschen</button></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel" id="tab-log" hidden><div class="btns" style="margin-bottom:10px"><button id="btnCopyLog">Protokoll kopieren</button></div><div id="log"></div></section>
+</main>
+
+<style>
+dialog{border:0;border-radius:16px;padding:0;background:var(--card);color:var(--ink);width:min(560px,94vw);max-height:92vh}
+dialog::backdrop{background:#0009}
+.dlg{padding:18px;display:grid;gap:12px}
+.dlg canvas{width:100%;max-width:360px;margin:0 auto;display:block;border:1px solid var(--line);background:#fff;image-rendering:pixelated}
+</style>
+<dialog id="dlg"><div class="dlg" id="dlgBody"></div></dialog>
+
+<footer class="wrap">Schmi3de Print · Die Schmi3de UG · Daten bleiben auf diesem Gerät.</footer>
+
+<script src="pdf.min.js"></script>
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
