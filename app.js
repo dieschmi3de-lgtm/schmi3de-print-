@@ -14,7 +14,7 @@ const DEFAULTS = {
   widthMm: 101.6, heightMm: 152.4, gapMm: 6, dpi: 203, crop: 'auto', rotate: 'auto', marginMm: 1,
   approval: true, autoPrint: false, pollMin: 10, keepAwake: false, allDevices: false,
   gmailClientId: '', gmailQuery: 'has:attachment filename:pdf (from:gls OR subject:GLS) newer_than:14d',
-  ntfyTopic: '', ntfySecret: '', ntfyOn: false, theme: 'auto', charUuid: ''
+  ntfyTopic: '', ntfySecret: '', ntfyOn: false, theme: 'auto', charUuid: '', notify: false
 };
 let S = { ...DEFAULTS };
 try { Object.assign(S, JSON.parse(localStorage.getItem('s3print.settings') || '{}')); } catch (e) {}
@@ -254,7 +254,7 @@ async function attachBleInner(dev) {
     for (const c of chars) found.push({ s: s.uuid, c: c.uuid, ch: c, p: c.properties });
   }
   log('BLE-Dienste: ' + found.map(f => `${f.s.slice(0, 8)}/${f.c.slice(0, 8)}[${f.p.write ? 'W' : ''}${f.p.writeWithoutResponse ? 'w' : ''}${f.p.notify ? 'n' : ''}]`).join(' '));
-  for (const f of found.filter(f => f.p.notify || f.p.indicate)) {
+  for (const f of (S.notify ? found.filter(f => f.p.notify || f.p.indicate) : [])) {
     try {
       await withTimeout(f.ch.startNotifications(), 5000, 'Rückkanal');
       f.ch.addEventListener('characteristicvaluechanged', ev => {
@@ -342,13 +342,14 @@ async function sendBytes(bytes, onProg, opt = {}) {
     // Android meldet bei Schreiben ohne Bestätigung oft „busy“ – darum mit Bestätigung, wenn der Drucker es kann
     let fast = S.writeMode === 'response' ? !canSafe : canFast;
     let gap = fast ? 20 : 0, busyHits = 0;
-    log(`v7 · Sende ${bytes.length} Bytes, Paket ${n}, Modus ${fast ? 'schnell' : 'mit Bestätigung'} (Kanal: ${canSafe ? 'W' : ''}${canFast ? 'w' : ''})`);
+    log(`v9 · Sende ${bytes.length} Bytes, Paket ${n}, Modus ${fast ? 'schnell' : 'mit Bestätigung'} (Kanal: ${canSafe ? 'W' : ''}${canFast ? 'w' : ''})`);
     for (let o = 0, i = 0; o < bytes.length; i++) {
       const part = bytes.slice(o, o + n);
       for (let tries = 0, busyRow = 0; ; tries++) {
         try {
           const c = printer.ch;
-          await withTimeout(fast ? c.writeValueWithoutResponse(part) : c.writeValueWithResponse(part), 8000, 'Senden');
+          if (i === 0 && tries === 0) say('Sende … Falls Android „Koppeln?“ fragt (auch oben in der Benachrichtigungsleiste nachsehen): bitte „Koppeln“ tippen.');
+          await withTimeout(fast ? c.writeValueWithoutResponse(part) : c.writeValueWithResponse(part), i === 0 ? 30000 : 8000, 'Senden');
           break;
         } catch (e) {
           const msg = e.message || '';
@@ -359,6 +360,7 @@ async function sendBytes(bytes, onProg, opt = {}) {
             if (busyRow > 24) throw new Error('Drucker antwortet nicht (Bluetooth belegt). Drucker aus- und einschalten, dann erneut verbinden.');
             await sleep(50 + busyRow * 40); continue;
           }
+          if (/keine Antwort/.test(msg) && i === 0) throw new Error('Der Drucker nimmt keine Daten an. Bitte den Drucker in den Android-Bluetooth-Einstellungen koppeln (siehe Anleitung im Chat) und dann neu verbinden.');
           if (/keine Antwort/.test(msg) && !fast && canFast) {
             log('Keine Bestätigung vom Drucker – wechsle auf Senden ohne Bestätigung');
             try { printer.device.gatt.disconnect(); } catch (x) {} await sleep(800); await attachBle(printer.device);
@@ -441,7 +443,7 @@ async function probeAll() {
         say(`Kanalsuche: probiere ${tag} (${list[k].c.slice(4, 8)}) …`);
         printer.ch = list[k].ch;
         try { await sendBytes(probeLabel(lang, tag), null, { chunk: 20 }); tried.push(tag); log(`Kanalsuche ${tag} = ${list[k].s.slice(4, 8)}/${list[k].c.slice(4, 8)} gesendet`); }
-        catch (e) { log(`Kanalsuche ${tag}: ${e.message}`); }
+        catch (e) { log(`Kanalsuche ${tag}: ${e.message}`); if (/koppeln/i.test(e.message)) throw e; }
         await sleep(3500);
       }
     }
