@@ -14,7 +14,7 @@ const DEFAULTS = {
   widthMm: 101.6, heightMm: 152.4, gapMm: 6, dpi: 203, crop: 'auto', rotate: 'auto', marginMm: 1,
   approval: true, autoPrint: false, pollMin: 10, keepAwake: false, allDevices: false,
   gmailClientId: '', gmailQuery: 'has:attachment filename:pdf (from:gls OR subject:GLS) newer_than:14d',
-  ntfyTopic: '', ntfySecret: '', ntfyOn: false, theme: 'auto', charUuid: '', notify: false
+  ntfyTopic: '', ntfySecret: '', ntfyOn: false, theme: 'auto', charUuid: '', notify: false, proto: '', mbChunk: 150
 };
 let S = { ...DEFAULTS };
 try { Object.assign(S, JSON.parse(localStorage.getItem('s3print.settings') || '{}')); } catch (e) {}
@@ -24,6 +24,7 @@ if (!S.ntfySecret) S.ntfySecret = rand(10);
 function rand(n) { const a = new Uint8Array(n); crypto.getRandomValues(a); return [...a].map(b => 'abcdefghijkmnpqrstuvwxyz23456789'[b % 32]).join(''); }
 function saveSettings() { try { localStorage.setItem('s3print.settings', JSON.stringify(S)); } catch (e) {} }
 function dims() {
+  if (S.proto === 'munbyn') return { widthMm: 100, heightMm: 150, gapMm: S.gapMm, dpi: 203.2, dotsW: 800, dotsH: 1200, density: S.density, speed: S.speed };
   const dotsW = Math.round(S.widthMm / 25.4 * S.dpi), dotsH = Math.round(S.heightMm / 25.4 * S.dpi);
   return { widthMm: S.widthMm, heightMm: S.heightMm, gapMm: S.gapMm, dpi: S.dpi, dotsW, dotsH, density: S.density, speed: S.speed };
 }
@@ -139,7 +140,7 @@ function isDuplicate(job) {
 const renderCache = new Map();
 async function renderLabel(job, override) {
   const o = { crop: S.crop, rotate: S.rotate, ...(job.override || {}), ...(override || {}) };
-  const key = job.id + JSON.stringify(o) + S.widthMm + S.heightMm + S.dpi + S.threshold + S.marginMm;
+  const key = job.id + JSON.stringify(o) + dims().dotsW + S.widthMm + S.heightMm + S.dpi + S.threshold + S.marginMm;
   if (renderCache.has(key)) return renderCache.get(key);
   const pdf = await getPdf(job.docId);
   const page = await pdf.getPage(job.page);
@@ -207,6 +208,7 @@ const KNOWN_SERVICES = [u16('18f0'), u16('ff00'), u16('ffe0'), u16('fee7'), u16(
   u16('ab00'), u16('ffb0'), '49535343-fe7d-4ae5-8fa9-9fafd205e455',
   'e7810a71-73ae-499d-8c15-faa9aef0c3f2', '6e400001-b5a3-f393-e0a9-e50e24dcca9e',
   '0000af30-0000-1000-8000-00805f9b34fb', '0000fea6-0000-1000-8000-00805f9b34fb', '38eb4a80-c570-11e3-9507-0002a5d5c51b'];
+KNOWN_SERVICES.push(RW403B.SERVICE);
 const PREFERRED_CHARS = [u16('2af1'), u16('ff02'), u16('ffe1'), u16('ae01'), u16('fff2'), '49535343-8841-43f4-a8d4-ecbe34729bb3',
   'bef8d6c9-9c21-4c9e-b632-bd58c1009f9f', '6e400002-b5a3-f393-e0a9-e50e24dcca9e'];
 
@@ -227,7 +229,7 @@ function updatePState() {
 async function connectBle() {
   if (!navigator.bluetooth) throw new Error('Dieser Browser kann kein Bluetooth LE. Bitte Chrome auf Android verwenden.');
   const opts = S.allDevices ? { acceptAllDevices: true, optionalServices: KNOWN_SERVICES } :
-    { filters: [{ namePrefix: 'RW' }, { namePrefix: 'MUNBYN' }, { namePrefix: 'Munbyn' }, { namePrefix: 'Printer' }, { namePrefix: 'BT' },
+    { filters: [{ namePrefix: 'RW' }, { namePrefix: 'MUNBYN' }, { namePrefix: 'Munbyn' }, { namePrefix: 'Printer' }, { namePrefix: 'BT' }, { services: [RW403B.SERVICE] },
       { services: [u16('18f0')] }, { services: [u16('ff00')] }, { services: [u16('ffe0')] }], optionalServices: KNOWN_SERVICES };
   const dev = await navigator.bluetooth.requestDevice(opts);
   await attachBle(dev);
@@ -248,6 +250,9 @@ async function attachBleInner(dev) {
   const srv = await withTimeout(dev.gatt.connect(), 15000, 'Verbindungsaufbau');
   log('GATT verbunden, lese Dienste …');
   const services = await withTimeout(srv.getPrimaryServices(), 10000, 'Dienste lesen');
+  const abf = services.find(x => x.uuid === RW403B.SERVICE);
+  if (abf) return attachMunbyn(dev, abf);
+  if (/RW40/i.test(dev.name || '')) log('Druckdienst ABF0 nicht freigegeben – bitte einmal „Suchen (Bluetooth LE)“ tippen und den Drucker neu auswählen.');
   const found = [];
   for (const s of services) {
     let chars = []; try { chars = await withTimeout(s.getCharacteristics(), 8000, 'Kanäle lesen'); } catch (e) { log('Kanäle ' + s.uuid + ': ' + e.message); }
@@ -265,7 +270,7 @@ async function attachBleInner(dev) {
     } catch (e) { log('Rückkanal ' + f.c.slice(4, 8) + ': ' + e.message); }
   }
   const writable = found.filter(f => f.p.write || f.p.writeWithoutResponse);
-  printer.writable = writable;
+  printer.writable = writable; printer.proto = 'raw';
   const pick = writable.find(f => f.c === S.charUuid) || writable.find(f => PREFERRED_CHARS.includes(f.c)) || writable[0];
   log('Beschreibbare Kanäle: ' + writable.map(f => `${f.s.slice(4, 8)}/${f.c.slice(4, 8)} [${f.p.write ? 'mit' : ''}${f.p.write && f.p.writeWithoutResponse ? '+' : ''}${f.p.writeWithoutResponse ? 'ohne' : ''} Bestätigung]`).join(', '));
   if (!pick) throw new Error('Kein beschreibbarer Kanal gefunden. Bitte Protokoll an den Entwickler senden.');
@@ -275,6 +280,77 @@ async function attachBleInner(dev) {
   log(`Verbunden mit ${dev.name || dev.id} über ${pick.c}`);
   updatePState();
 }
+// ---- MUNBYN RW403B: herstellereigenes Protokoll (ABF1 Steuerung, ABF3 Antworten, ABF4 Daten)
+const mb = { waiters: [], decoder: null, info: null };
+function mbWait(pred, ms, what) {
+  return new Promise((res, rej) => {
+    const w = { pred, res }; mb.waiters.push(w);
+    setTimeout(() => { const i = mb.waiters.indexOf(w); if (i >= 0) { mb.waiters.splice(i, 1); rej(new Error(what + ' – keine Rückmeldung vom Drucker')); } }, ms);
+  });
+}
+function mbOnNotify(ev) {
+  const bytes = new Uint8Array(ev.target.value.buffer.slice(ev.target.value.byteOffset, ev.target.value.byteOffset + ev.target.value.byteLength));
+  for (const p of mb.decoder.push(bytes)) {
+    const r = RW403B.parse(p);
+    if (r.type === 'info') { mb.info = r; log(`Drucker: Firmware ${r.firmware || '?'}, Zustand ${RW403B.statusText(r.printStatus)}, Papier ${r.paperType}`); }
+    else if (r.type === 'status') log('Druckstatus: ' + RW403B.statusText(r.status));
+    else if (r.type === 'section') { /* leise */ }
+    else log('Drucker meldet: ' + JSON.stringify(r));
+    for (const w of [...mb.waiters]) if (w.pred(r)) { mb.waiters.splice(mb.waiters.indexOf(w), 1); w.res(r); }
+  }
+}
+async function attachMunbyn(dev, service) {
+  const get = u => withTimeout(service.getCharacteristic(u), 8000, 'Kanal ' + u.slice(4, 8));
+  printer.mbCtl = await get(RW403B.CONTROL); printer.mbData = await get(RW403B.DATA); printer.mbNotify = await get(RW403B.NOTIFY);
+  mb.decoder = new RW403B.Decoder();
+  printer.mbNotify.removeEventListener('characteristicvaluechanged', mbOnNotify);
+  printer.mbNotify.addEventListener('characteristicvaluechanged', mbOnNotify);
+  await withTimeout(printer.mbNotify.startNotifications(), 10000, 'Antwortkanal ABF3');
+  printer.ch = printer.mbData; printer.proto = 'munbyn';
+  if (S.proto !== 'munbyn') { S.proto = 'munbyn'; saveSettings(); renderCache.clear(); }
+  await kvSet('ble', { id: dev.id, name: dev.name, char: RW403B.DATA });
+  $('devInfo').textContent = `${dev.name || 'RW403B'} · MUNBYN-Protokoll (ABF0)`;
+  log('MUNBYN-Protokoll erkannt (ABF1/ABF3/ABF4). Frage Geräteinfo ab …');
+  try {
+    const w = mbWait(r => r.type === 'info', 6000, 'Geräteinfo');
+    await withTimeout(printer.mbCtl.writeValueWithResponse(RW403B.deviceInfoFrame()), 8000, 'Geräteinfo senden');
+    await w;
+  } catch (e) { log(e.message); }
+  updatePState();
+}
+async function mbSendFrame(f) {
+  for (let busy = 0; ; busy++) {
+    try { await withTimeout(printer.mbData.writeValueWithoutResponse(f), 8000, 'Senden'); return; }
+    catch (e) { if (/in progress|busy/i.test(e.message) && busy < 40) { await sleep(20 + busy * 15); continue; } throw e; }
+  }
+}
+async function munbynPrint(bitmap, widthDots, onProg) {
+  if (mb.info && mb.info.printStatus) throw new Error('Drucker nicht bereit: ' + RW403B.statusText(mb.info.printStatus));
+  const chunk = Math.max(20, Math.min(400, S.mbChunk || 150));
+  const sections = RW403B.printSections(bitmap, widthDots, chunk);
+  const total = sections.reduce((a, x) => a + x.frames.length, 0);
+  log(`MUNBYN-Druck: ${sections.length} Abschnitte, ${total} Pakete à ≤ ${chunk + 40} Bytes`);
+  const t0 = performance.now(); let sent = 0;
+  for (const sec of sections) {
+    const ack = mbWait(r => r.type === 'section' || r.type === 'error', 10000, `Abschnitt ${sec.index}`);
+    for (const f of sec.frames) { await mbSendFrame(f); await sleep(4); sent++; if (sent % 5 === 0) onProg?.(sent / (total + 1)); }
+    const r = await ack;
+    if (r.type === 'error') throw new Error('Drucker meldet Fehler: ' + r.info);
+  }
+  const done = mbWait(r => r.type === 'status' || r.type === 'error', 30000, 'Druckende');
+  await withTimeout(printer.mbCtl.writeValueWithResponse(RW403B.printEndFrame()), 8000, 'Druckende senden');
+  const r = await done;
+  if (r.type === 'error') throw new Error('Drucker meldet Fehler: ' + r.info);
+  if (r.status !== 0) throw new Error('Drucker meldet: ' + RW403B.statusText(r.status));
+  onProg?.(1);
+  log(`Etikett gedruckt (${((performance.now() - t0) / 1000).toFixed(1)} s)`);
+}
+async function sendBitmap(bm, onProg) {
+  await ensurePrinter();
+  if (printer.proto === 'munbyn') return munbynPrint(bm.bits, bm.bytesPerRow * 8, onProg);
+  return sendBytes(buildJobBytes(bm, 1), onProg);
+}
+
 async function onBleLost() {
   log('Bluetooth-Verbindung verloren');
   printer.ch = null; updatePState();
@@ -397,7 +473,7 @@ async function printJob(job, { force = false } = {}) {
     if (r.blank) { job.status = 'leer'; await saveJob(job); render(); return false; }
     printer.busy = true; setPState('Druckt …', 'busy');
     try {
-      await sendBytes(buildJobBytes(r.bitmap, 1), f => progress(f, `Sende ${job.name} …`));
+      await sendBitmap(r.bitmap, f => progress(f, `Sende ${job.name} …`));
       job.status = 'gedruckt'; job.printedAt = Date.now(); job.printCount = (job.printCount || 0) + 1; job.error = null;
       await saveJob(job); await kvSet('lastPrinted', job.id);
       progress(1, `Gedruckt: ${job.name}`);
@@ -422,7 +498,10 @@ function describe(j) { return `${j.tracking || j.trackId || j.name}${j.page && j
 async function testSmall() {
   const d = dims();
   printer.busy = true; setPState('Druckt …', 'busy');
-  try { await sendBytes(S.lang === 'zpl' ? C.zplTestText(d) : C.tsplTestText(d), f => progress(f, 'Kleiner Test …'), { chunk: 20 }); progress(1, 'Kleiner Test gesendet. Kam ein Etikett mit Rahmen, Text und Barcode?'); }
+  try {
+    await ensurePrinter();
+    if (printer.proto === 'munbyn') { await withTimeout(printer.mbCtl.writeValueWithResponse(RW403B.selfTestFrame()), 8000, 'Selbsttest'); progress(1, 'Selbsttest gesendet – der Drucker sollte jetzt seine Testseite drucken.'); return; }
+    await sendBytes(S.lang === 'zpl' ? C.zplTestText(d) : C.tsplTestText(d), f => progress(f, 'Kleiner Test …'), { chunk: 20 }); progress(1, 'Kleiner Test gesendet. Kam ein Etikett mit Rahmen, Text und Barcode?'); }
   finally { printer.busy = false; updatePState(); }
 }
 function probeLabel(lang, tag) {
@@ -478,7 +557,7 @@ async function testFull() {
   const img = x.getImageData(0, 0, d.dotsW, d.dotsH);
   const bm = C.rgbaToBits(img.data, d.dotsW, d.dotsH, 160);
   printer.busy = true; setPState('Druckt …', 'busy');
-  try { await sendBytes(buildJobBytes(bm, 1), f => progress(f, 'Vollformat-Test …')); progress(1, 'Vollformat-Test gesendet.'); }
+  try { await sendBitmap(bm, f => progress(f, 'Vollformat-Test …')); progress(1, 'Vollformat-Test gedruckt.'); }
   finally { printer.busy = false; updatePState(); }
 }
 
@@ -751,9 +830,9 @@ async function init() {
   $('btnBle').onclick = () => guard(async () => { say('Suche Drucker …'); await connectBle(); return 'Drucker verbunden. Jetzt „Kleiner Test“ tippen.'; });
   $('btnSpp').onclick = () => guard(async () => { await connectSpp(); return 'Drucker verbunden. Jetzt „Kleiner Test“ tippen.'; });
   $('btnDisconnect').onclick = () => guard(disconnect);
-  $('btnTestSmall').onclick = () => guard(async () => { say('Sende kleinen Test …'); await testSmall(); return 'Kleiner Test gesendet. Kam ein Etikett mit Rahmen, Text und Barcode?'; });
+  $('btnTestSmall').onclick = () => guard(async () => { say('Sende kleinen Test …'); await testSmall(); return printer.proto === 'munbyn' ? 'Selbsttest gesendet – kommt die MUNBYN-Testseite?' : 'Kleiner Test gesendet. Kam ein Etikett mit Rahmen, Text und Barcode?'; });
   $('btnProbe').onclick = () => guard(probeAll);
-  $('btnTestFull').onclick = () => guard(async () => { say('Sende Vollformat-Test …'); await testFull(); return 'Vollformat-Test gesendet.'; });
+  $('btnTestFull').onclick = () => guard(async () => { say('Sende Vollformat-Test …'); await testFull(); return printer.proto === 'munbyn' ? 'Vollformat-Test gedruckt.' : 'Vollformat-Test gesendet.'; });
   $('btnPick').onclick = () => $('filePick').click();
   $('filePick').onchange = () => guard(async () => {
     let n = 0; for (const f of $('filePick').files) { const a = await importPdf(await f.arrayBuffer(), { source: 'datei', name: f.name }); n += a.length; }
@@ -790,6 +869,6 @@ async function init() {
   log('Bereit. Bluetooth LE: ' + (navigator.bluetooth ? 'ja' : 'nein') + ', Bluetooth Classic: ' + (navigator.serial ? 'ja' : 'nein'));
 }
 // Für automatisierte Tests
-self.S3App = { importPdf, renderLabel, printJob, runCommand, jobs: () => jobs, attachBle, buildJobBytes, S, dims };
+self.S3App = { printer, importPdf, renderLabel, printJob, runCommand, jobs: () => jobs, attachBle, buildJobBytes, S, dims };
 init();
 }
