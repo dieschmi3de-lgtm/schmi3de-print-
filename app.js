@@ -14,7 +14,7 @@ const DEFAULTS = {
   widthMm: 101.6, heightMm: 152.4, gapMm: 6, dpi: 203, crop: 'auto', rotate: 'auto', marginMm: 1,
   approval: true, autoPrint: false, pollMin: 10, keepAwake: false, allDevices: false,
   gmailClientId: '', gmailQuery: 'has:attachment filename:pdf (from:gls OR subject:GLS) newer_than:14d',
-  ntfyTopic: '', ntfySecret: '', ntfyOn: false, theme: 'auto'
+  ntfyTopic: '', ntfySecret: '', ntfyOn: false, theme: 'auto', charUuid: ''
 };
 let S = { ...DEFAULTS };
 try { Object.assign(S, JSON.parse(localStorage.getItem('s3print.settings') || '{}')); } catch (e) {}
@@ -265,7 +265,9 @@ async function attachBleInner(dev) {
     } catch (e) { log('Rückkanal ' + f.c.slice(4, 8) + ': ' + e.message); }
   }
   const writable = found.filter(f => f.p.write || f.p.writeWithoutResponse);
-  const pick = writable.find(f => PREFERRED_CHARS.includes(f.c)) || writable[0];
+  printer.writable = writable;
+  const pick = writable.find(f => f.c === S.charUuid) || writable.find(f => PREFERRED_CHARS.includes(f.c)) || writable[0];
+  log('Beschreibbare Kanäle: ' + writable.map(f => `${f.s.slice(4, 8)}/${f.c.slice(4, 8)} [${f.p.write ? 'mit' : ''}${f.p.write && f.p.writeWithoutResponse ? '+' : ''}${f.p.writeWithoutResponse ? 'ohne' : ''} Bestätigung]`).join(', '));
   if (!pick) throw new Error('Kein beschreibbarer Kanal gefunden. Bitte Protokoll an den Entwickler senden.');
   printer.ch = pick.ch;
   await kvSet('ble', { id: dev.id, name: dev.name, char: pick.c });
@@ -420,6 +422,41 @@ async function testSmall() {
   printer.busy = true; setPState('Druckt …', 'busy');
   try { await sendBytes(S.lang === 'zpl' ? C.zplTestText(d) : C.tsplTestText(d), f => progress(f, 'Kleiner Test …'), { chunk: 20 }); progress(1, 'Kleiner Test gesendet. Kam ein Etikett mit Rahmen, Text und Barcode?'); }
   finally { printer.busy = false; updatePState(); }
+}
+function probeLabel(lang, tag) {
+  const d = dims();
+  if (lang === 'zpl') return C.enc(`^XA^PW${d.dotsW}^LL${d.dotsH}^FO40,60^A0N,90,90^FD${tag}^FS^FO40,200^GB700,8,8^FS^XZ\r\n`);
+  return C.enc(`SIZE ${d.widthMm} mm,${d.heightMm} mm\r\nGAP ${d.gapMm} mm,0 mm\r\nDIRECTION 0,0\r\nCLS\r\nTEXT 40,60,"5",0,1,1,"${tag}"\r\nBAR 40,200,700,8\r\nPRINT 1,1\r\n`);
+}
+async function probeAll() {
+  await ensurePrinter();
+  const list = printer.writable || [];
+  if (!list.length) throw new Error('Keine Kanäle bekannt – bitte zuerst verbinden.');
+  const orig = printer.ch, tried = [];
+  printer.busy = true; setPState('Kanalsuche …', 'busy');
+  try {
+    for (let k = 0; k < list.length; k++) {
+      for (const lang of ['tspl', 'zpl']) {
+        const tag = `${lang.toUpperCase()} K${k + 1}`;
+        say(`Kanalsuche: probiere ${tag} (${list[k].c.slice(4, 8)}) …`);
+        printer.ch = list[k].ch;
+        try { await sendBytes(probeLabel(lang, tag), null, { chunk: 20 }); tried.push(tag); log(`Kanalsuche ${tag} = ${list[k].s.slice(4, 8)}/${list[k].c.slice(4, 8)} gesendet`); }
+        catch (e) { log(`Kanalsuche ${tag}: ${e.message}`); }
+        await sleep(3500);
+      }
+    }
+  } finally { printer.ch = orig; printer.busy = false; updatePState(); }
+  showProbeChoice(list);
+  return `Kanalsuche fertig (${tried.length} Versuche). Welches Etikett ist herausgekommen? Bitte unten auswählen.`;
+}
+function showProbeChoice(list) {
+  const opts = list.flatMap((f, k) => ['tspl', 'zpl'].map(l => `<button data-k="${k}" data-l="${l}">${l.toUpperCase()} K${k + 1}</button>`)).join('');
+  const d = dlg(`<h2 style="font-size:20px">Was wurde gedruckt?</h2><div>Tippe auf die Beschriftung, die auf einem Etikett steht.</div><div class="btns">${opts}</div><div class="btns"><button id="pNone">Es kam gar nichts</button></div>`);
+  d.querySelectorAll('button[data-k]').forEach(b => b.onclick = async () => {
+    const f = list[+b.dataset.k]; S.charUuid = f.c; S.lang = b.dataset.l; saveSettings(); $('s_lang').value = S.lang;
+    printer.ch = f.ch; d.close(); say(`Gespeichert: ${b.textContent}. Jetzt „Vollformat-Test 4×6“ tippen.`);
+  });
+  $('pNone').onclick = () => { d.close(); say('Bitte den Reiter „Protokoll“ als Screenshot schicken.'); };
 }
 async function testFull() {
   const d = dims();
@@ -713,6 +750,7 @@ async function init() {
   $('btnSpp').onclick = () => guard(async () => { await connectSpp(); return 'Drucker verbunden. Jetzt „Kleiner Test“ tippen.'; });
   $('btnDisconnect').onclick = () => guard(disconnect);
   $('btnTestSmall').onclick = () => guard(async () => { say('Sende kleinen Test …'); await testSmall(); return 'Kleiner Test gesendet. Kam ein Etikett mit Rahmen, Text und Barcode?'; });
+  $('btnProbe').onclick = () => guard(probeAll);
   $('btnTestFull').onclick = () => guard(async () => { say('Sende Vollformat-Test …'); await testFull(); return 'Vollformat-Test gesendet.'; });
   $('btnPick').onclick = () => $('filePick').click();
   $('filePick').onchange = () => guard(async () => {
