@@ -231,7 +231,13 @@ async function connectBle() {
   const dev = await navigator.bluetooth.requestDevice(opts);
   await attachBle(dev);
 }
-async function attachBle(dev) {
+let attaching = null;
+function attachBle(dev) {
+  if (attaching) return attaching;
+  attaching = attachBleInner(dev).finally(() => attaching = null);
+  return attaching;
+}
+async function attachBleInner(dev) {
   printer.kind = 'ble'; printer.device = dev;
   dev.removeEventListener('gattserverdisconnected', onBleLost);
   dev.addEventListener('gattserverdisconnected', onBleLost);
@@ -286,7 +292,10 @@ async function disconnect() {
   updatePState();
 }
 // Automatische Wiederverbindung mit dem gespeicherten Drucker (ohne Antippen, wo der Browser es erlaubt)
-async function autoReconnect() {
+let autoP = null;
+function autoReconnect() { if (!autoP) autoP = autoReconnectInner().finally(() => autoP = null); return autoP; }
+async function autoReconnectInner() {
+  if (printer.connected) return true;
   try {
     const saved = await kvGet('ble');
     if (saved && navigator.bluetooth?.getDevices) {
@@ -317,25 +326,29 @@ async function sendBytes(bytes, onProg) {
     const ch = printer.ch;
     let n = Math.max(20, Math.min(512, S.chunk | 0));
     const canFast = ch.properties.writeWithoutResponse, canSafe = ch.properties.write;
-    let fast = S.writeMode !== 'response' ? canFast : !canSafe;
-    let gap = fast ? 4 : 0, busyHits = 0;
-    log(`Sende ${bytes.length} Bytes, Paket ${n}, Modus ${fast ? 'schnell' : 'sicher'}`);
+    // Android meldet bei Schreiben ohne Bestätigung oft „busy“ – darum mit Bestätigung, wenn der Drucker es kann
+    let fast = S.writeMode === 'fast' ? canFast : !canSafe;
+    let gap = fast ? 15 : 0, busyHits = 0;
+    log(`v6 · Sende ${bytes.length} Bytes, Paket ${n}, Modus ${fast ? 'schnell' : 'mit Bestätigung'} (Kanal: ${canSafe ? 'W' : ''}${canFast ? 'w' : ''})`);
     for (let o = 0, i = 0; o < bytes.length; i++) {
       const part = bytes.slice(o, o + n);
-      for (let tries = 0; ; tries++) {
+      for (let tries = 0, busyRow = 0; ; tries++) {
         try {
-          await withTimeout(fast ? ch.writeValueWithoutResponse(part) : ch.writeValueWithResponse(part), 8000, 'Senden');
+          const c = printer.ch;
+          await withTimeout(fast ? c.writeValueWithoutResponse(part) : c.writeValueWithResponse(part), 8000, 'Senden');
           break;
         } catch (e) {
           const msg = e.message || '';
-          if (/in progress|busy/i.test(msg) && tries < 60) {
-            busyHits++; gap = Math.min(40, gap + 2);            // Android-Puffer voll: langsamer werden
-            if (busyHits === 20 && canSafe && fast) { fast = false; log('Wechsle auf sicheren Schreibmodus'); }
-            await sleep(15 + tries * 10); continue;
+          if (/in progress|busy/i.test(msg)) {
+            busyHits++; busyRow++; gap = Math.min(60, gap + 5);
+            if (busyRow === 4 && fast && canSafe) { fast = false; log('Wechsle auf Schreiben mit Bestätigung'); }
+            if (busyRow === 8 || busyRow === 16) { log('Bluetooth hängt – verbinde neu'); try { printer.device.gatt.disconnect(); } catch (x) {} await sleep(800); await attachBle(printer.device); }
+            if (busyRow > 24) throw new Error('Drucker antwortet nicht (Bluetooth belegt). Drucker aus- und einschalten, dann erneut verbinden.');
+            await sleep(50 + busyRow * 40); continue;
           }
-          if (/length|size|too long|invalid/i.test(msg) && n > 20) { n = Math.max(20, n >> 1); log('Paketgröße verkleinert auf ' + n); tries--; continue; }
+          if (/length|size|too long|invalid/i.test(msg) && n > 20) { n = Math.max(20, n >> 1); log('Paketgröße verkleinert auf ' + n); continue; }
           if (tries >= 4) throw new Error('Übertragung abgebrochen: ' + msg);
-          await sleep(200 * (tries + 1));
+          await sleep(300 * (tries + 1));
           if (!printer.connected) await attachBle(printer.device);
         }
       }
