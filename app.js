@@ -5,6 +5,7 @@ const C = self.S3Core;
 pdfjsLib.GlobalWorkerOptions.workerSrc = 'pdf.worker.min.js';
 const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const withTimeout = (p, ms, what) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(what + ' – keine Antwort vom Drucker nach ' + ms / 1000 + ' s')), ms))]);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 // ---------------------------------------------------------------- Einstellungen
@@ -235,11 +236,14 @@ async function attachBle(dev) {
   dev.removeEventListener('gattserverdisconnected', onBleLost);
   dev.addEventListener('gattserverdisconnected', onBleLost);
   setPState('Verbinde …', 'busy');
-  const srv = await dev.gatt.connect();
-  const services = await srv.getPrimaryServices();
+  say('Verbinde mit ' + (dev.name || 'Drucker') + ' …');
+  log('Verbinde GATT …');
+  const srv = await withTimeout(dev.gatt.connect(), 15000, 'Verbindungsaufbau');
+  log('GATT verbunden, lese Dienste …');
+  const services = await withTimeout(srv.getPrimaryServices(), 10000, 'Dienste lesen');
   const found = [];
   for (const s of services) {
-    let chars = []; try { chars = await s.getCharacteristics(); } catch (e) {}
+    let chars = []; try { chars = await withTimeout(s.getCharacteristics(), 8000, 'Kanäle lesen'); } catch (e) { log('Kanäle ' + s.uuid + ': ' + e.message); }
     for (const c of chars) found.push({ s: s.uuid, c: c.uuid, ch: c, p: c.properties });
   }
   log('BLE-Dienste: ' + found.map(f => `${f.s.slice(0, 8)}/${f.c.slice(0, 8)}[${f.p.write ? 'W' : ''}${f.p.writeWithoutResponse ? 'w' : ''}${f.p.notify ? 'n' : ''}]`).join(' '));
@@ -299,6 +303,7 @@ async function autoReconnect() {
 }
 async function ensurePrinter() {
   if (printer.connected) return;
+  say('Drucker nicht verbunden – versuche Verbindung …');
   if (await autoReconnect()) return;
   throw new Error('Kein Drucker verbunden. Bitte oben „Drucker verbinden“ tippen.');
 }
@@ -315,7 +320,7 @@ async function sendBytes(bytes, onProg) {
       const part = bytes.slice(o, o + n);
       for (let tries = 0; ; tries++) {
         try {
-          if (fast) await ch.writeValueWithoutResponse(part); else await ch.writeValueWithResponse(part);
+          await withTimeout(fast ? ch.writeValueWithoutResponse(part) : ch.writeValueWithResponse(part), 6000, 'Senden');
           break;
         } catch (e) {
           if (tries >= 4) throw new Error('Übertragung abgebrochen: ' + e.message);
@@ -325,6 +330,7 @@ async function sendBytes(bytes, onProg) {
       }
       if (fast && i % 16 === 15) await sleep(8); // Pufferschutz
       if (i % 20 === 0) onProg?.(o / bytes.length);
+      if (i === 0) log('Erstes Datenpaket angenommen');
     }
   }
   onProg?.(1);
@@ -332,7 +338,7 @@ async function sendBytes(bytes, onProg) {
 }
 
 // ---------------------------------------------------------------- Drucken
-function progress(f, text) { $('prog').style.width = Math.round(f * 100) + '%'; if (text != null) $('progText').textContent = text; }
+function progress(f, text) { $('prog').style.width = Math.round(f * 100) + '%'; if (text != null) $('progText').textContent = text; const t = $('toast'); if (t && !t.hidden && f < 1) t.textContent = (text || 'Sende …') + ' ' + Math.round(f * 100) + ' %'; }
 let printChain = Promise.resolve();
 function enqueuePrint(fn) { const p = printChain.then(fn, fn); printChain = p.catch(() => {}); return p; }
 
