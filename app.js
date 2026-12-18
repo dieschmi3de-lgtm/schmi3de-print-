@@ -18,6 +18,7 @@ const DEFAULTS = {
 };
 let S = { ...DEFAULTS };
 try { Object.assign(S, JSON.parse(localStorage.getItem('s3print.settings') || '{}')); } catch (e) {}
+if (S.writeMode !== 'auto' && S.writeMode !== 'response') S.writeMode = 'auto';
 if (!S.ntfyTopic) S.ntfyTopic = 'schmi3de-' + rand(16);
 if (!S.ntfySecret) S.ntfySecret = rand(10);
 function rand(n) { const a = new Uint8Array(n); crypto.getRandomValues(a); return [...a].map(b => 'abcdefghijkmnpqrstuvwxyz23456789'[b % 32]).join(''); }
@@ -253,6 +254,16 @@ async function attachBleInner(dev) {
     for (const c of chars) found.push({ s: s.uuid, c: c.uuid, ch: c, p: c.properties });
   }
   log('BLE-Dienste: ' + found.map(f => `${f.s.slice(0, 8)}/${f.c.slice(0, 8)}[${f.p.write ? 'W' : ''}${f.p.writeWithoutResponse ? 'w' : ''}${f.p.notify ? 'n' : ''}]`).join(' '));
+  for (const f of found.filter(f => f.p.notify || f.p.indicate)) {
+    try {
+      await withTimeout(f.ch.startNotifications(), 5000, 'Rückkanal');
+      f.ch.addEventListener('characteristicvaluechanged', ev => {
+        const b = new Uint8Array(ev.target.value.buffer);
+        log(`Drucker meldet (${f.c.slice(4, 8)}): ${[...b].map(x => x.toString(16).padStart(2, '0')).join(' ')} „${String.fromCharCode(...b).replace(/[^\x20-\x7e]/g, '.')}“`);
+      });
+      log('Rückkanal aktiv: ' + f.c.slice(4, 8));
+    } catch (e) { log('Rückkanal ' + f.c.slice(4, 8) + ': ' + e.message); }
+  }
   const writable = found.filter(f => f.p.write || f.p.writeWithoutResponse);
   const pick = writable.find(f => PREFERRED_CHARS.includes(f.c)) || writable[0];
   if (!pick) throw new Error('Kein beschreibbarer Kanal gefunden. Bitte Protokoll an den Entwickler senden.');
@@ -317,19 +328,19 @@ async function ensurePrinter() {
   throw new Error('Kein Drucker verbunden. Bitte oben „Drucker verbinden“ tippen.');
 }
 
-async function sendBytes(bytes, onProg) {
+async function sendBytes(bytes, onProg, opt = {}) {
   await ensurePrinter();
   const t0 = performance.now();
   if (printer.kind === 'spp') {
     for (let o = 0; o < bytes.length; o += 4096) { await printer.writer.write(bytes.subarray(o, o + 4096)); onProg?.(Math.min(1, (o + 4096) / bytes.length)); }
   } else {
     const ch = printer.ch;
-    let n = Math.max(20, Math.min(512, S.chunk | 0));
+    let n = opt.chunk || Math.max(20, Math.min(512, S.chunk | 0));
     const canFast = ch.properties.writeWithoutResponse, canSafe = ch.properties.write;
     // Android meldet bei Schreiben ohne Bestätigung oft „busy“ – darum mit Bestätigung, wenn der Drucker es kann
-    let fast = S.writeMode === 'fast' ? canFast : !canSafe;
-    let gap = fast ? 15 : 0, busyHits = 0;
-    log(`v6 · Sende ${bytes.length} Bytes, Paket ${n}, Modus ${fast ? 'schnell' : 'mit Bestätigung'} (Kanal: ${canSafe ? 'W' : ''}${canFast ? 'w' : ''})`);
+    let fast = S.writeMode === 'response' ? !canSafe : canFast;
+    let gap = fast ? 20 : 0, busyHits = 0;
+    log(`v7 · Sende ${bytes.length} Bytes, Paket ${n}, Modus ${fast ? 'schnell' : 'mit Bestätigung'} (Kanal: ${canSafe ? 'W' : ''}${canFast ? 'w' : ''})`);
     for (let o = 0, i = 0; o < bytes.length; i++) {
       const part = bytes.slice(o, o + n);
       for (let tries = 0, busyRow = 0; ; tries++) {
@@ -345,6 +356,11 @@ async function sendBytes(bytes, onProg) {
             if (busyRow === 8 || busyRow === 16) { log('Bluetooth hängt – verbinde neu'); try { printer.device.gatt.disconnect(); } catch (x) {} await sleep(800); await attachBle(printer.device); }
             if (busyRow > 24) throw new Error('Drucker antwortet nicht (Bluetooth belegt). Drucker aus- und einschalten, dann erneut verbinden.');
             await sleep(50 + busyRow * 40); continue;
+          }
+          if (/keine Antwort/.test(msg) && !fast && canFast) {
+            log('Keine Bestätigung vom Drucker – wechsle auf Senden ohne Bestätigung');
+            try { printer.device.gatt.disconnect(); } catch (x) {} await sleep(800); await attachBle(printer.device);
+            fast = true; gap = 20; continue;
           }
           if (/length|size|too long|invalid/i.test(msg) && n > 20) { n = Math.max(20, n >> 1); log('Paketgröße verkleinert auf ' + n); continue; }
           if (tries >= 4) throw new Error('Übertragung abgebrochen: ' + msg);
@@ -402,7 +418,7 @@ function describe(j) { return `${j.tracking || j.trackId || j.name}${j.page && j
 async function testSmall() {
   const d = dims();
   printer.busy = true; setPState('Druckt …', 'busy');
-  try { await sendBytes(S.lang === 'zpl' ? C.zplTestText(d) : C.tsplTestText(d), f => progress(f, 'Kleiner Test …')); progress(1, 'Kleiner Test gesendet. Kam ein Etikett mit Rahmen, Text und Barcode?'); }
+  try { await sendBytes(S.lang === 'zpl' ? C.zplTestText(d) : C.tsplTestText(d), f => progress(f, 'Kleiner Test …'), { chunk: 20 }); progress(1, 'Kleiner Test gesendet. Kam ein Etikett mit Rahmen, Text und Barcode?'); }
   finally { printer.busy = false; updatePState(); }
 }
 async function testFull() {

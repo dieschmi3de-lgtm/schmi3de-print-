@@ -150,7 +150,7 @@ footer{padding:30px 0 40px;color:var(--mute);font-size:13px}
       <div class="box">
         <h2>Übertragung</h2>
         <label class="f">Paketgröße BLE (Bytes)<input type="number" id="s_chunk" min="20" max="512"></label>
-        <label class="f">Schreibmodus<select id="s_writeMode"><option value="auto">Automatisch (zuverlässig)</option><option value="fast">Schnell (ohne Bestätigung)</option></select></label>
+        <label class="f">Schreibmodus<select id="s_writeMode"><option value="auto">Automatisch (ohne Bestätigung)</option><option value="response">Mit Bestätigung</option></select></label>
         <label class="f">Pause zwischen Etiketten (Sek.)<input type="number" id="s_pause" min="0" max="20" step="0.5"></label>
         <p class="mute" style="margin:0">Wenn Etiketten abbrechen oder Streifen haben: Schreibmodus „Sicher“ oder Paketgröße 100.</p>
       </div>
@@ -213,10 +213,10 @@ dialog::backdrop{background:#0009}
 
 <style>#toast{position:fixed;left:12px;right:12px;bottom:16px;z-index:50;background:#16130f;color:#f6f3ec;border:2px solid var(--acc);border-radius:14px;padding:14px 16px;font-size:16px;white-space:pre-line;box-shadow:0 6px 24px #0008}#toast[hidden]{display:none}</style>
 <div id="toast" role="status" hidden></div>
-<footer class="wrap">Schmi3de Print · Die Schmi3de UG · Daten bleiben auf diesem Gerät. · Version 6</footer>
+<footer class="wrap">Schmi3de Print · Die Schmi3de UG · Daten bleiben auf diesem Gerät. · Version 7</footer>
 
 <script src="pdf.min.js"></script>
-<script src="core.js?v=6"></script>
-<script src="app.js?v=6"></script>
+<script src="core.js?v=7"></script>
+<script src="app.js?v=7"></script>
 </body>
 </html>
