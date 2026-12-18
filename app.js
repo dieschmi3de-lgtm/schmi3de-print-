@@ -314,24 +314,37 @@ async function sendBytes(bytes, onProg) {
   if (printer.kind === 'spp') {
     for (let o = 0; o < bytes.length; o += 4096) { await printer.writer.write(bytes.subarray(o, o + 4096)); onProg?.(Math.min(1, (o + 4096) / bytes.length)); }
   } else {
-    const ch = printer.ch, n = Math.max(20, Math.min(512, S.chunk | 0));
-    const fast = S.writeMode !== 'response' && ch.properties.writeWithoutResponse;
-    for (let o = 0, i = 0; o < bytes.length; o += n, i++) {
+    const ch = printer.ch;
+    let n = Math.max(20, Math.min(512, S.chunk | 0));
+    const canFast = ch.properties.writeWithoutResponse, canSafe = ch.properties.write;
+    let fast = S.writeMode !== 'response' ? canFast : !canSafe;
+    let gap = fast ? 4 : 0, busyHits = 0;
+    log(`Sende ${bytes.length} Bytes, Paket ${n}, Modus ${fast ? 'schnell' : 'sicher'}`);
+    for (let o = 0, i = 0; o < bytes.length; i++) {
       const part = bytes.slice(o, o + n);
       for (let tries = 0; ; tries++) {
         try {
-          await withTimeout(fast ? ch.writeValueWithoutResponse(part) : ch.writeValueWithResponse(part), 6000, 'Senden');
+          await withTimeout(fast ? ch.writeValueWithoutResponse(part) : ch.writeValueWithResponse(part), 8000, 'Senden');
           break;
         } catch (e) {
-          if (tries >= 4) throw new Error('Übertragung abgebrochen: ' + e.message);
-          await sleep(60 * (tries + 1));
+          const msg = e.message || '';
+          if (/in progress|busy/i.test(msg) && tries < 60) {
+            busyHits++; gap = Math.min(40, gap + 2);            // Android-Puffer voll: langsamer werden
+            if (busyHits === 20 && canSafe && fast) { fast = false; log('Wechsle auf sicheren Schreibmodus'); }
+            await sleep(15 + tries * 10); continue;
+          }
+          if (/length|size|too long|invalid/i.test(msg) && n > 20) { n = Math.max(20, n >> 1); log('Paketgröße verkleinert auf ' + n); tries--; continue; }
+          if (tries >= 4) throw new Error('Übertragung abgebrochen: ' + msg);
+          await sleep(200 * (tries + 1));
           if (!printer.connected) await attachBle(printer.device);
         }
       }
-      if (fast && i % 16 === 15) await sleep(8); // Pufferschutz
+      o += part.length;
+      if (gap) await sleep(gap);
       if (i % 20 === 0) onProg?.(o / bytes.length);
       if (i === 0) log('Erstes Datenpaket angenommen');
     }
+    if (busyHits) log(`Android-Puffer ${busyHits}× voll, Pause zuletzt ${gap} ms`);
   }
   onProg?.(1);
   log(`${(bytes.length / 1024).toFixed(1)} KB gesendet in ${((performance.now() - t0) / 1000).toFixed(1)} s`);
